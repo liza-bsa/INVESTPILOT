@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>InvestPilot, simulateur de probabilités historiques</title>
+<style>
+:root{--bg:#0a1222;--panel:#111d33;--line:#243555;--text:#f2efe8;--muted:#93a0b8;--up:#3ecf8e;--down:#f26d6d;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,main,footer{max-width:960px;margin:auto;padding:20px}
+h1{font-size:clamp(1.8rem,5vw,2.8rem);line-height:1.15;margin:.5em 0 .3em}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;background:var(--panel);padding:16px;border-radius:10px}
+label{display:grid;gap:4px;align-content:end;color:var(--muted);font-size:.85rem}
+input,select,button{font:inherit;padding:9px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text);min-width:0}
+button{background:var(--text);color:var(--bg);font-weight:700;cursor:pointer;align-self:end}
+button:disabled{opacity:.5}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+dl div{border-top:1px solid var(--line);padding:8px 0}
+dt{color:var(--muted);font-size:.85rem}
+dd{margin:0;font-size:1.5rem;font-weight:700}
+dd small{display:block;font-size:.8rem;font-weight:400;color:var(--muted)}
+.chart{display:flex;align-items:flex-end;gap:2px;height:140px}
+.chart i{flex:1;background:var(--up);min-height:1px}
+.chart i.neg{background:var(--down)}
+.muted,footer{color:var(--muted);font-size:.85rem}
+a{color:inherit}
+</style>
+</head>
+<body>
+<header>
+<strong>InvestPilot</strong>
+<h1>Avant de miser, regardez ce que le marché a réellement fait.</h1>
+<p class="muted">Fréquences observées sur des prix réels. Ce n’est ni une prévision ni un conseil en investissement.</p>
+</header>
+<main>
+<form id="f">
+<label>Actif<select name="coin"><option value="bitcoin">Bitcoin</option><option value="ethereum">Ethereum</option><option value="solana">Solana</option><option value="ripple">XRP</option><option value="cardano">Cardano</option></select></label>
+<label>Montant (€)<input name="amount" type="number" min="1" step="any" value="10" list="am" required></label>
+<label>Durée<select name="h"></select></label>
+<label>Objectif net<input name="goal" type="number" min="0.01" step="any" value="1" required></label>
+<label>Unité de l’objectif<select name="unit"><option value="eur">€ de gain</option><option value="pct">% de rendement</option></select></label>
+<label>Seuil de perte (€)<input name="loss" type="number" min="0.01" step="any" value="1" required></label>
+<label>Frais + spread par ordre (%)<input name="fee" type="number" min="0" max="10" step="any" value="0.5" required></label>
+<button>Calculer</button>
+</form>
+<datalist id="am"><option value="10"><option value="20"><option value="50"><option value="100"><option value="500"></datalist>
+<section id="out" aria-live="polite"></section>
+</main>
+<footer>
+<p><strong>Risque :</strong> les cryptoactifs sont très volatils et vous pouvez perdre tout le montant investi. Les performances passées ne préjugent pas des performances futures. InvestPilot ne reçoit aucun argent, n’exécute aucun ordre et ne donne aucun conseil personnalisé. Réservé aux personnes majeures.</p>
+<p><strong>Confidentialité :</strong> aucun cookie ni traceur ajouté par ce site. Votre navigateur contacte GitHub (hébergement) et CoinGecko (prix), qui reçoivent votre adresse IP.</p>
+<p><strong>Mentions légales</strong> à compléter avant ouverture au public : éditeur, adresse, contact. Hébergeur : GitHub Pages (GitHub, Inc.).</p>
+<p>Données fournies par <a href="https://www.coingecko.com" rel="noopener">CoinGecko</a>.</p>
+</footer>
+<script type="module">
+import { HORIZONS, simulate } from './model.js';
+const f = document.getElementById('f'), out = document.getElementById('out'), cache = {};
+for (const k in HORIZONS) f.h.add(new Option(k, k));
+const pct = x => x === 0 ? '0 % observé' : x < 0.001 ? '< 0,1 %' : (x * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' %';
+const eur = x => x.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const when = t => new Date(t).toLocaleString('fr-FR');
+
+async function load(coin, days) {
+  const key = coin + days;
+  if (cache[key] && Date.now() - cache[key].at < 300000) return cache[key];
+  const r = await fetch(`https://api.coingecko.com/api/v3/coins/${coin}/market_chart?vs_currency=eur&days=${days}`);
+  if (!r.ok) throw Error(r.status === 429 ? 'Limite de l’API gratuite atteinte. Réessayez dans une minute.' : 'CoinGecko a répondu avec l’erreur ' + r.status + '.');
+  const rows = (await r.json()).prices.slice(0, -1);
+  return cache[key] = { at: Date.now(), prices: rows.map(p => p[1]), first: rows[0][0], last: rows[rows.length - 1][0] };
+}
+
+f.onsubmit = async e => {
+  e.preventDefault();
+  const v = Object.fromEntries(new FormData(f)), h = HORIZONS[v.h];
+  const amount = +v.amount, goal = v.unit === 'pct' ? amount * v.goal / 100 : +v.goal, fee = v.fee / 100;
+  const button = f.querySelector('button');
+  button.disabled = true;
+  out.textContent = 'Chargement des prix…';
+  try {
+    const d = await load(v.coin, h.days);
+    const r = simulate(d.prices, { amount, goal, maxLoss: +v.loss, fee, step: h.step });
+    if (!r.ok) {
+      out.innerHTML = `<p><strong>Données insuffisantes.</strong> ${r.n} périodes indépendantes disponibles pour l’estimation (minimum 30). Aucune probabilité n’est affichée.</p>`;
+      return;
+    }
+    const card = (t, val, sub = '') => `<div><dt>${t}</dt><dd>${val}<small>${sub}</small></dd></div>`;
+    const prob = (t, k) => card(t, pct(r.p[k].train), `Intervalle à 95 % : ${pct(r.p[k].ci[0])} à ${pct(r.p[k].ci[1])}. Test sur données récentes : ${pct(r.p[k].test)}`);
+    const level = h.days === 1 ? 'Très élevée' : r.n < 100 ? 'Élevée' : 'Moyenne';
+    out.innerHTML = `<h2>Ce que montre l’historique</h2><dl>${
+      prob(`Gain net d’au moins ${eur(goal)} à l’échéance`, 'goal') +
+      prob('Objectif touché pendant la période', 'touch') +
+      prob('Finir en perte', 'lose') +
+      prob(`Perdre au moins ${eur(+v.loss)}`, 'big') +
+      card('Résultat médian', eur(r.q[1])) +
+      card('Cas défavorable (5 %)', eur(r.q[0])) +
+      card('Cas favorable (95 %)', eur(r.q[2])) +
+      card('Volatilité sur la durée', pct(r.vol)) +
+      card('Frais estimés', eur(amount * (1 - (1 - fee) ** 2))) +
+      card('Incertitude', level, h.days === 1 ? 'Un seul jour de marché observé' : '')
+    }</dl><h3>Répartition des résultats passés</h3><div class="chart" role="img" aria-label="Histogramme des gains et pertes nets">${
+      r.bins.map(b => `<i class="${b.mid < 0 ? 'neg' : ''}" style="height:${b.h * 100}%" title="${eur(b.mid)} : ${b.count} cas"></i>`).join('')
+    }</div><p class="muted">De ${eur(r.min)} à ${eur(r.max)}. ${r.n} périodes indépendantes pour l’estimation. Prix du ${when(d.first)} au ${when(d.last)}.</p>`;
+  } catch (err) {
+    out.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+</script>
+</body>
+</html>
